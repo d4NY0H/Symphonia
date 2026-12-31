@@ -232,9 +232,10 @@ impl AacDecoder {
     // }
 
     fn decode_inner(&mut self, packet: &PacketRef<'_>) -> Result<()> {
-        // Clear the audio output buffer.
+        // Clear the audio output buffer. A packet may have no element for a channel, which must then
+        // be silent instead of repeating the previous packet.
         self.buf.clear();
-        self.buf.render_uninit(None);
+        self.buf.render_silence(None);
 
         let mut bs = BitReaderLtr::new(packet.data);
 
