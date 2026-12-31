@@ -99,7 +99,7 @@ fn decorrelate_left_side(left: &[i32], side: Side<'_>) {
     match side {
         Side::I32(side) => {
             for (s, l) in side.iter_mut().zip(left) {
-                *s = *l - *s;
+                *s = l.wrapping_sub(*s);
             }
         }
         Side::I64(side, out) => {
@@ -147,8 +147,8 @@ fn decorrelate_mid_side(mid: &mut [i32], side: Side<'_>) {
             for (m, s) in mid.iter_mut().zip(side) {
                 let mid = (*m << 1) | (*s & 1);
                 let side = *s;
-                *m = (mid + side) >> 1;
-                *s = (mid - side) >> 1;
+                *m = mid.wrapping_add(side) >> 1;
+                *s = mid.wrapping_sub(side) >> 1;
             }
         }
         Side::I64(side, out) => {
@@ -166,7 +166,7 @@ fn decorrelate_right_side(right: &[i32], side: Side<'_>) {
     match side {
         Side::I32(side) => {
             for (s, r) in side.iter_mut().zip(right) {
-                *s += *r;
+                *s = s.wrapping_add(*r);
             }
         }
         Side::I64(side, out) => {
@@ -1225,6 +1225,16 @@ mod tests {
 
             assert_eq!(decoder.buf.plane(0), Some(&left[..]), "{name} left");
             assert_eq!(decoder.buf.plane(1), Some(&right[..]), "{name} right");
+        }
+    }
+
+    #[test]
+    fn verify_decorrelation_wraps() {
+        // Damaged frames may hold any values. The results are meaningless, but must not panic.
+        for (a, b) in [(i32::MIN, i32::MAX), (i32::MAX, i32::MIN), (i32::MIN, i32::MIN)] {
+            decorrelate_left_side(&[a], Side::I32(&mut [b]));
+            decorrelate_mid_side(&mut [a], Side::I32(&mut [b]));
+            decorrelate_right_side(&[a], Side::I32(&mut [b]));
         }
     }
 }
