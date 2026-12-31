@@ -28,7 +28,7 @@ use symphonia_core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
 use symphonia_core::codecs::audio::{AudioDecoder, FinalizeResult};
 use symphonia_core::codecs::registry::{RegisterableAudioDecoder, SupportedAudioCodec};
 use symphonia_core::errors::{Result, decode_error, unsupported_error};
-use symphonia_core::io::{BitReaderLtr, ReadBitsLtr};
+use symphonia_core::io::{BitReaderLtr, FiniteBitStream, ReadBitsLtr};
 use symphonia_core::packet::PacketRef;
 use symphonia_core::support_audio_codec;
 
@@ -363,7 +363,7 @@ impl AlacDecoder {
                     // There may only be one channel left in the output buffer, do not attempt to
                     // decode in this case.
                     if next_channel + 2 > num_channels {
-                        break;
+                        return decode_error("alac: too many channels");
                     }
 
                     let (out0, out1) = self
@@ -413,7 +413,8 @@ impl AlacDecoder {
                     // These elements are unsupported in ALAC version 0.
                     return decode_error("alac: unsupported element");
                 }
-                ALAC_ELEM_TAG_END => break,
+                // The frame ends before all channels were decoded.
+                ALAC_ELEM_TAG_END => return decode_error("alac: missing channels"),
                 _ => unreachable!(),
             }
 
@@ -422,6 +423,10 @@ impl AlacDecoder {
                 break;
             }
         }
+
+        // The format has no checksum. Therefore, the end element, followed only by the padding to
+        // the next byte, is the only proof that all elements were read to their real end.
+        read_end_element(&mut bs)?;
 
         // Truncate the audio buffer to the number of samples of the last element.
         self.buf.truncate(num_frames);
@@ -485,6 +490,30 @@ impl RegisterableAudioDecoder for AlacDecoder {
     fn supported_codecs() -> &'static [SupportedAudioCodec] {
         &[support_audio_codec!(CODEC_ID_ALAC, "alac", "Apple Lossless Audio Codec")]
     }
+}
+
+/// Reads the end element of a frame, and verifies that no other data follows it.
+fn read_end_element<B: ReadBitsLtr + FiniteBitStream>(bs: &mut B) -> Result<()> {
+    loop {
+        match bs.read_bits_leq32(3)? {
+            ALAC_ELEM_TAG_END => break,
+            ALAC_ELEM_TAG_FIL => {
+                let count = match bs.read_bits_leq32(4)? {
+                    15 => 14 + bs.read_bits_leq32(8)?,
+                    val => val,
+                };
+
+                bs.ignore_bits(8 * count)?;
+            }
+            _ => return decode_error("alac: missing end element"),
+        }
+    }
+
+    if bs.bits_left() >= 8 {
+        return decode_error("alac: data after the end element");
+    }
+
+    Ok(())
 }
 
 /// Reads and decodes a SCE or CPE (if the second output channel not `None`).
@@ -739,5 +768,19 @@ mod tests {
         let mut out = residuals;
         channel(15, 1, 2).predict(&mut out).unwrap();
         assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn verify_read_end_element() {
+        let read = |buf: &[u8]| read_end_element(&mut BitReaderLtr::new(buf));
+
+        // END, then padding.
+        assert!(read(&[0b1110_0000]).is_ok());
+        // FIL with 1 byte, END, then padding.
+        assert!(read(&[0b1100_0010, 0b0000_0001, 0b1100_0000]).is_ok());
+        // Another element, a missing element, and data after END.
+        assert!(read(&[0b0000_0000]).is_err());
+        assert!(read(&[]).is_err());
+        assert!(read(&[0b1110_0000, 0]).is_err());
     }
 }
