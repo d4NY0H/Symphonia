@@ -171,9 +171,9 @@ pub fn parse_frame_header(header: u32) -> Result<FrameHeader> {
         _ => unreachable!(),
     };
 
-    // Some layer 2 channel and bit-rate combinations are not allowed. Check that the frame does not
-    // use them.
-    if layer == MpegLayer::Layer2 {
+    // Some MPEG-1 layer 2 channel and bit-rate combinations are not allowed. Check that the frame
+    // does not use them. MPEG-2 has no such restriction.
+    if layer == MpegLayer::Layer2 && version == MpegVersion::Mpeg1 {
         if channel_mode == ChannelMode::Mono {
             if bitrate == 224_000 || bitrate == 256_000 || bitrate == 320_000 || bitrate == 384_000
             {
@@ -248,4 +248,18 @@ pub fn read_frame_header<B: ReadBytes>(reader: &mut B) -> Result<FrameHeader> {
 #[inline]
 pub fn read_frame_header_word_no_sync<B: ReadBytes>(reader: &mut B) -> Result<u32> {
     Ok(reader.read_be_u32()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_layer2_bitrate_restrictions_are_mpeg1_only() {
+        // MPEG-1, layer 2, 48 kbit/s, 44.1 kHz.
+        assert!(parse_frame_header(0xfffd_2000).is_err());
+        assert!(parse_frame_header(0xfffd_20c0).is_ok());
+        // MPEG-2, layer 2, 48 kbit/s, 22.05 kHz, stereo.
+        assert_eq!(parse_frame_header(0xfff5_6000).unwrap().bitrate, 48_000);
+    }
 }
